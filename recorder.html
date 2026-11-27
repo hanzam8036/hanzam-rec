@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <title>半ざむ 商談音声レコーダー</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" rel="stylesheet">
+</head>
+<body class="bg-slate-900 text-white min-h-screen flex flex-col justify-between p-4">
+
+  <header class="text-center pt-2">
+    <div class="inline-flex items-center gap-2 bg-blue-600/20 border border-blue-500/40 px-3 py-1 rounded-full text-xs font-bold text-blue-300 mb-2">
+      <i class="fa-solid fa-microphone-lines"></i> 半ざむ 営業ルートナビ連携
+    </div>
+    <h1 id="clientTitle" class="text-xl font-extrabold text-amber-300 truncate">取引先様名</h1>
+    <p id="visitDateText" class="text-xs text-slate-400 mt-0.5"></p>
+  </header>
+
+  <main class="my-auto flex flex-col items-center justify-center space-y-6 py-6">
+    <!-- タイマー＆ステータス -->
+    <div class="text-center space-y-2">
+      <div id="timerDisplay" class="text-5xl font-mono font-extrabold tracking-wider text-white">00:00</div>
+      <p id="statusText" class="text-sm font-bold text-slate-300">下の赤いボタンを押して録音を開始</p>
+    </div>
+
+    <!-- 録音／停止メインボタン -->
+    <button type="button" id="recordBtn" onclick="toggleRecord()"
+      class="w-36 h-36 rounded-full bg-rose-600 hover:bg-rose-500 active:scale-95 transition shadow-2xl flex flex-col items-center justify-center gap-2 border-4 border-rose-400/50">
+      <i id="recordIcon" class="fa-solid fa-microphone text-4xl"></i>
+      <span id="recordLabel" class="text-xs font-extrabold">録音スタート</span>
+    </button>
+
+    <!-- 処理結果表示エリア -->
+    <div id="resultBox" class="hidden w-full max-w-md bg-slate-800 border border-slate-700 rounded-2xl p-4 space-y-3 text-xs">
+      <div class="flex items-center justify-between text-emerald-400 font-extrabold">
+        <span><i class="fa-solid fa-circle-check mr-1"></i>AI要約＆シート保存完了</span>
+      </div>
+      <div>
+        <div class="text-[11px] text-slate-400 mb-1">商談メモ要点</div>
+        <div id="resMemo" class="bg-slate-900 p-2.5 rounded-lg text-slate-100 whitespace-pre-wrap leading-relaxed"></div>
+      </div>
+      <div id="resTaskWrap" class="hidden">
+        <div class="text-[11px] text-amber-300 mb-1">次回の課題・宿題</div>
+        <div id="resTask" class="bg-amber-950/50 border border-amber-500/30 p-2.5 rounded-lg text-amber-200 font-bold"></div>
+      </div>
+      <button type="button" onclick="window.close()"
+        class="w-full bg-blue-600 hover:bg-blue-500 text-white font-extrabold py-3 rounded-xl text-sm mt-2">
+        画面を閉じてルートナビへ戻る
+      </button>
+    </div>
+  </main>
+
+  <footer class="text-center text-[11px] text-slate-500 pb-2">
+    ※録音停止後、自動でGemini AI要約とスプレッドシート保存を実行します（最大3分）
+  </footer>
+
+  <script>
+    // ★ここにGASのウェブアプリURL（/exec）を設定してください
+    const GAS_WEB_APP_URL = "https://script.google.com/macros/s/AKfycbxs0GomI5_PP93L4mUXWPYc38HEo3ome6VtEtmWYyl2pgQtcW4jjEKNe8d2UkQSRxUn/exec";
+
+    const params = new URLSearchParams(window.location.search);
+    const clientName = params.get("client") || "未指定の取引先";
+    const visitDate = params.get("date") || new Date().toISOString().slice(0, 10);
+
+    document.getElementById("clientTitle").textContent = clientName;
+    document.getElementById("visitDateText").textContent = "訪問日: " + visitDate;
+
+    let isRecording = false;
+    let mediaRecorder = null;
+    let audioChunks = [];
+    let timerInterval = null;
+    let seconds = 0;
+
+    async function toggleRecord() {
+      if (isRecording) {
+        stopRecording();
+      } else {
+        await startRecording();
+      }
+    }
+
+    async function startRecording() {
+      audioChunks = [];
+      seconds = 0;
+      document.getElementById("resultBox").classList.add("hidden");
+
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+          ? "audio/webm;codecs=opus"
+          : (MediaRecorder.isTypeSupported("audio/mp4") ? "audio/mp4" : "");
+
+        mediaRecorder = mimeType ? new MediaRecorder(stream, { mimeType: mimeType }) : new MediaRecorder(stream);
+
+        mediaRecorder.ondataavailable = function(e) {
+          if (e.data && e.data.size > 0) audioChunks.push(e.data);
+        };
+
+        mediaRecorder.onstop = function() {
+          stream.getTracks().forEach(function(t) { t.stop(); });
+          sendAudioToGas();
+        };
+
+        mediaRecorder.start(500);
+        isRecording = true;
+
+        const btn = document.getElementById("recordBtn");
+        btn.className = "w-36 h-36 rounded-full bg-amber-500 hover:bg-amber-400 active:scale-95 transition shadow-2xl flex flex-col items-center justify-center gap-2 border-4 border-amber-300 text-slate-950 animate-pulse";
+        document.getElementById("recordIcon").className = "fa-solid fa-stop text-4xl";
+        document.getElementById("recordLabel").textContent = "停止してAI要約";
+        document.getElementById("statusText").textContent = "録音中... 話し終えたら停止を押してください";
+
+        timerInterval = setInterval(function() {
+          seconds++;
+          const m = String(Math.floor(seconds / 60)).padStart(2, "0");
+          const s = String(seconds % 60).padStart(2, "0");
+          document.getElementById("timerDisplay").textContent = m + ":" + s;
+          if (seconds >= 180) stopRecording();
+        }, 1000);
+      } catch (err) {
+        alert("マイクの起動に失敗しました。Chromeのサイト設定でマイクを許可してください。\n詳細: " + err.message);
+      }
+    }
+
+    function stopRecording() {
+      isRecording = false;
+      if (timerInterval) {
+        clearInterval(timerInterval);
+        timerInterval = null;
+      }
+      const btn = document.getElementById("recordBtn");
+      btn.disabled = true;
+      btn.className = "w-36 h-36 rounded-full bg-slate-700 flex flex-col items-center justify-center gap-2 border-4 border-slate-600 text-slate-300";
+      document.getElementById("recordIcon").className = "fa-solid fa-spinner fa-spin text-4xl";
+      document.getElementById("recordLabel").textContent = "AI要約中...";
+      document.getElementById("statusText").textContent = "Gemini AIで商談内容を整理・保存しています...";
+
+      if (mediaRecorder && mediaRecorder.state !== "inactive") {
+        mediaRecorder.stop();
+      }
+    }
+
+    function sendAudioToGas() {
+      const cleanMime = ((mediaRecorder && mediaRecorder.mimeType) || "audio/webm").split(";")[0];
+      const blob = new Blob(audioChunks, { type: cleanMime });
+      const reader = new FileReader();
+
+      reader.onloadend = async function() {
+        const dataUrl = reader.result || "";
+        const base64 = dataUrl.indexOf(",") !== -1 ? dataUrl.split(",")[1] : "";
+
+        try {
+          // GASのdoPostへプリフライト(OPTIONS)を発生させずに送信するため text/plain でPOST
+          const response = await fetch(GAS_WEB_APP_URL, {
+            method: "POST",
+            headers: { "Content-Type": "text/plain;charset=utf-8" },
+            body: JSON.stringify({
+              action: "voiceMemo",
+              clientName: clientName,
+              visitDate: visitDate,
+              audioBase64: base64,
+              mimeType: cleanMime
+            })
+          });
+
+          const res = await response.json();
+          resetButton();
+
+          if (res && res.ok) {
+            document.getElementById("statusText").textContent = "保存が完了しました！";
+            document.getElementById("resMemo").textContent = res.memo || "（要約テキストなし）";
+            if (res.nextTask) {
+              document.getElementById("resTaskWrap").classList.remove("hidden");
+              document.getElementById("resTask").textContent = res.nextTask;
+            } else {
+              document.getElementById("resTaskWrap").classList.add("hidden");
+            }
+            document.getElementById("resultBox").classList.remove("hidden");
+          } else {
+            alert("エラー: " + ((res && res.error) || "保存に失敗しました"));
+          }
+        } catch (err) {
+          resetButton();
+          alert("通信エラーが発生しました: " + err.message);
+        }
+      };
+
+      reader.readAsDataURL(blob);
+    }
+
+    function resetButton() {
+      const btn = document.getElementById("recordBtn");
+      btn.disabled = false;
+      btn.className = "w-36 h-36 rounded-full bg-rose-600 hover:bg-rose-500 active:scale-95 transition shadow-2xl flex flex-col items-center justify-center gap-2 border-4 border-rose-400/50 text-white";
+      document.getElementById("recordIcon").className = "fa-solid fa-microphone text-4xl";
+      document.getElementById("recordLabel").textContent = "再録音する";
+    }
+  </script>
+</body>
+</html>
